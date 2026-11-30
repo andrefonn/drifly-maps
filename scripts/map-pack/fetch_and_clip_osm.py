@@ -39,14 +39,40 @@ def write_osmosis_poly(region: dict, poly_path: Path) -> None:
     poly_path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def download_file(url: str, dest: Path) -> None:
+USER_AGENT = "DriFly-MapPack/1.0 (+https://github.com/andrefonn/drifly-maps)"
+
+
+def download_file(url: str, dest: Path, attempts: int = 3) -> None:
+    """Baixa com retry em nível de conexão.
+
+    Geofabrik ocasionalmente recusa conexões novas (curl exit 7) quando vários
+    jobs baixam extratos grandes ao mesmo tempo; `--retry` do curl NÃO repete
+    erro de conexão, então usamos `--retry-all-errors` + um loop externo.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     curl_bin = "curl.exe" if os.name == "nt" else "curl"
-    print(f"Downloading {url} -> {dest} ...", flush=True)
+    cmd = [
+        curl_bin,
+        "-fSL",
+        "--retry", "5",
+        "--retry-delay", "10",
+        "--retry-all-errors",
+        "--connect-timeout", "30",
+        "--user-agent", USER_AGENT,
+        "-o", str(dest),
+        url,
+    ]
     t0 = time.time()
-    subprocess.run([curl_bin, "-fSL", "--retry", "3", "-o", str(dest), url], check=True)
-    size_mb = dest.stat().st_size / (1024 * 1024)
-    print(f"Downloaded {size_mb:.2f} MB in {time.time() - t0:.1f}s", flush=True)
+    for attempt in range(1, attempts + 1):
+        print(f"Downloading {url} -> {dest} (tentativa {attempt}/{attempts}) ...", flush=True)
+        if subprocess.run(cmd).returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
+            size_mb = dest.stat().st_size / (1024 * 1024)
+            print(f"Downloaded {size_mb:.2f} MB in {time.time() - t0:.1f}s", flush=True)
+            return
+        dest.unlink(missing_ok=True)
+        if attempt < attempts:
+            time.sleep(15 * attempt)
+    raise RuntimeError(f"Falha ao baixar {url} após {attempts} tentativas")
 
 
 def ensure_osmosis(bin_dir: Path, work_dir: Path) -> Path:
